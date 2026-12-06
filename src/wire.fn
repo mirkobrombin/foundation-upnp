@@ -1,0 +1,67 @@
+package upnp
+
+import std.parse
+import std.text
+import texts
+
+// Gives the value of a header in an HTTP message, the first one whose
+// name matches without regard to case; nothing when it is missing.
+fn header(message String, name String) String {
+    const lines = texts.Split(message, 10)
+    const wanted = texts.Lower(name)
+    var index = 1
+    while index < lines.Len() {
+        const line = texts.Trim(lines.At(index))
+        index += 1
+        if line == "" return ""
+        const halves = texts.Cut(line, ":")
+        if halves.Found && texts.Lower(texts.Trim(halves.Before)) == wanted {
+            return texts.Trim(halves.After)
+        }
+    }
+    ""
+}
+
+// Reads the status code from the first line of an HTTP response.
+fn statusOf(message String) Result<u64, String> {
+    const first = texts.Cut(message, "\n")
+    const fields = texts.Fields(texts.Trim(first.Before))
+    if fields.Len() < 2 || !text.StartsWith(fields.At(0), "HTTP/1.") {
+        return .Err("not an HTTP response")
+    }
+    const code = parse.U64(fields.At(1)) else {
+        return .Err("not an HTTP response")
+    }
+    .Ok(code)
+}
+
+// Writes a text so XML reads it back as it is, in content and in
+// attribute values.
+fn escaped(value String) String {
+    var out = texts.Replace(value, "&", "&amp;")
+    out = texts.Replace(out, "<", "&lt;")
+    out = texts.Replace(out, ">", "&gt;")
+    out = texts.Replace(out, "\"", "&quot;")
+    texts.Replace(out, "'", "&apos;")
+}
+
+fn lastSlash(value String) u64 {
+    var found u64 = 0
+    var index u64 = 0
+    const size = text.ByteLen(value)
+    while index < size {
+        if texts.ByteAt(value, index) == 47 {
+            found = index
+        }
+        index += 1
+    }
+    found
+}
+
+fn between(value String, open String, close String) String {
+    const start = texts.Cut(value, open)
+    if !start.Found return ""
+    const end = texts.Cut(start.After, close)
+    if !end.Found return ""
+    texts.Trim(end.Before)
+}

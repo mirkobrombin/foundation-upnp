@@ -1,0 +1,174 @@
+package upnp
+
+import std.bytes
+import std.text
+import texts
+import xml
+
+// Holds a media renderer as its description gives it.
+struct Renderer {
+    // Holds the name people gave the device.
+    Name String
+    // Holds the unique device name.
+    Udn String
+    // Holds the absolute control address of the AVTransport service.
+    Transport String
+    // Holds the absolute control address of the RenderingControl
+    // service; nothing when the device has none.
+    Rendering String
+}
+
+fn transportType() String {
+    "urn:schemas-upnp-org:service:AVTransport:"
+}
+
+fn renderingType() String {
+    "urn:schemas-upnp-org:service:RenderingControl:"
+}
+
+// What a description says, read element by element.
+struct reading {
+    open texts.List
+    names texts.List
+    udns texts.List
+    base String
+    kind String
+    control String
+    found Renderer
+
+    fn current(self) String {
+        if self.open.Len() == 0 return ""
+        self.open.At(self.open.Len() - 1)
+    }
+
+    fn parent(self) String {
+        if self.open.Len() < 2 return ""
+        self.open.At(self.open.Len() - 2)
+    }
+
+    fn start(&self, local String) void {
+        self.open.Append(text.Copy(local))
+        if local == "device" {
+            self.names.Append("")
+            self.udns.Append("")
+        }
+        if local == "service" {
+            self.kind = ""
+            self.control = ""
+        }
+    }
+
+    fn end(&self, local String) void {
+        if self.open.Len() > 0 {
+            self.open = self.open.WithoutAt(self.open.Len() - 1)
+        }
+        if local == "device" && self.names.Len() > 0 {
+            self.names = self.names.WithoutAt(self.names.Len() - 1)
+            self.udns = self.udns.WithoutAt(self.udns.Len() - 1)
+        }
+        if local == "service" {
+            self.closeService()
+        }
+    }
+
+    fn closeService(&self) void {
+        if text.StartsWith(self.kind, renderingType()) {
+            if self.found.Rendering == "" {
+                self.found.Rendering = text.Copy(self.control)
+            }
+            return
+        }
+        if !text.StartsWith(self.kind, transportType()) return
+        if self.found.Transport != "" return
+        self.found.Transport = text.Copy(self.control)
+        const top = self.names.Len() - 1
+        if top < 0 return
+        self.found.Name = text.Copy(self.names.At(top))
+        self.found.Udn = text.Copy(self.udns.At(top))
+    }
+
+    fn data(&self, value String) void {
+        const here = self.current()
+        const above = self.parent()
+        const top = self.names.Len() - 1
+        if here == "URLBase" && above == "root" {
+            self.base = texts.Trim(value)
+            return
+        }
+        if above == "device" && top >= 0 {
+            self.deviceData(here, top, value)
+            return
+        }
+        if above != "service" return
+        if here == "serviceType" {
+            self.kind = texts.Trim(value)
+        }
+        if here == "controlURL" {
+            self.control = texts.Trim(value)
+        }
+    }
+
+    fn deviceData(&self, here String, top i32, value String) void {
+        if here == "friendlyName" {
+            self.names.Set(top, texts.Trim(value))
+        }
+        if here == "UDN" {
+            self.udns.Set(top, texts.Trim(value))
+        }
+    }
+}
+
+// Reads the description of a media renderer fetched from `location`,
+// and resolves its control addresses.
+fn ReadRenderer(document String, location String) Result<Renderer, String> {
+    var state = reading {
+        open = texts.NewList()
+        names = texts.NewList()
+        udns = texts.NewList()
+        base = ""
+        kind = ""
+        control = ""
+        found = Renderer { Name = "" Udn = "" Transport = "" Rendering = "" }
+    }
+    var reader = xml.NewDecoder(bytes.FromText(document))
+    while true {
+        const next = reader.Token() else reason {
+            if reader.Ended() break
+            return .Err(reason)
+        }
+        if next.IsStart() {
+            state.start(next.Local)
+        }
+        if next.IsEnd() {
+            state.end(next.Local)
+        }
+        match next.Kind {
+            Text: state.data(next.Data)
+            _: {}
+        }
+    }
+    if state.found.Transport == "" return .Err("the device is not a renderer")
+    var base = text.Copy(location)
+    if state.base != "" {
+        base = text.Copy(state.base)
+    }
+    var rendering = ""
+    if state.found.Rendering != "" {
+        rendering = Resolve(base, rooted(state.found.Rendering))
+    }
+    .Ok(Renderer {
+        Name = text.Copy(state.found.Name)
+        Udn = text.Copy(state.found.Udn)
+        Transport = Resolve(base, rooted(state.found.Transport))
+        Rendering = rendering
+    })
+}
+
+// Devices write control addresses without a leading slash and mean the
+// root of the host, so such an address is read from the root.
+fn rooted(reference String) String {
+    if text.Contains(reference, "://") || text.StartsWith(reference, "/") {
+        return text.Copy(reference)
+    }
+    "/" + reference
+}

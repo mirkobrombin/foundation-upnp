@@ -1,0 +1,9 @@
+format foundation.package/v1
+name upnp
+version 0.1.0
+sdk ^1.2.0
+fcs strict
+source src
+test_source tests
+dependency texts ^0.1.8 registry foundation
+dependency xml ^0.1.0 registry foundation

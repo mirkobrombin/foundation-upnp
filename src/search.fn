@@ -1,0 +1,49 @@
+package upnp
+
+import std.format
+import std.text
+
+// The device type of a media renderer.
+fn RendererType() String {
+    "urn:schemas-upnp-org:device:MediaRenderer:1"
+}
+
+// The address an SSDP search goes to.
+fn SearchAddress() String {
+    "239.255.255.250:1900"
+}
+
+// Writes an SSDP search for devices of type `target` that answer within
+// `seconds`; it goes to `SearchAddress` over UDP.
+fn SearchRequest(target String, seconds u64) String {
+    "M-SEARCH * HTTP/1.1\r\nHOST: " + SearchAddress() +
+        "\r\nMAN: \"ssdp:discover\"\r\nMX: " + format.U64(seconds) +
+        "\r\nST: " + target + "\r\n\r\n"
+}
+
+// Holds what a device said in answer to a search.
+struct Found {
+    // Holds the address of the device description.
+    Location String
+    // Holds the type the device answered for.
+    Target String
+    // Holds the unique service name.
+    Usn String
+}
+
+// Reads the answer a device sent to a search.
+fn ReadSearchReply(reply String) Result<Found, String> {
+    const code = statusOf(reply) else reason {
+        return .Err(reason)
+    }
+    if code != 200 return .Err("the device refused the search")
+    const location = header(reply, "location")
+    if !text.StartsWith(location, "http://") {
+        return .Err("the answer names no http location")
+    }
+    .Ok(Found {
+        Location = location
+        Target = header(reply, "st")
+        Usn = header(reply, "usn")
+    })
+}

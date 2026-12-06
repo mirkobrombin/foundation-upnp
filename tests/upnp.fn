@@ -1,0 +1,187 @@
+package upnp
+
+import std.bytes
+import std.env
+import std.fs
+import std.text
+import texts
+
+fn textOf(value String) String {
+    if value == "-" return ""
+    const read = texts.FromHex(value) else {
+        panic("bad hex")
+    }
+    texts.Lossy(read)
+}
+
+fn vectors(kind String) texts.List {
+    var out = texts.NewList()
+    const content = fs.ReadTextSync("testdata/vectors.txt", 4194304) else {
+        panic("no vectors")
+    }
+    const lines = texts.Lines(content)
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        index += 1
+        if text.StartsWith(line, kind + " ") {
+            out.Append(text.Copy(line))
+        }
+    }
+    out
+}
+
+fn control() Address {
+    const read = ReadAddress("http://[fe80::1]:9197/upnp/control/AVTransport1")
+    const found = read else reason {
+        panic(reason)
+    }
+    found
+}
+
+test "descriptions give what goupnp reads from them" {
+    const list = vectors("device")
+    expect(list.Len() == 6)
+    var index = 0
+    while index < list.Len() {
+        const fields = texts.Fields(list.At(index))
+        index += 1
+        const wanted = textOf(fields.At(3))
+        match ReadRenderer(textOf(fields.At(2)), textOf(fields.At(1))) {
+            Ok(found): {
+                const got = found.Name + "|" + found.Udn + "|" +
+                    found.Transport + "|" + found.Rendering
+                if got != wanted {
+                    panic("got " + got + " want " + wanted)
+                }
+            }
+            Err(reason): expect(wanted == "error")
+        }
+    }
+}
+
+test "responses are read whole, in chunks or until the end" {
+    const list = vectors("response")
+    expect(list.Len() == 5)
+    var index = 0
+    while index < list.Len() {
+        const fields = texts.Fields(list.At(index))
+        index += 1
+        const complete = fields.At(2) == "1"
+        match ReadResponse(textOf(fields.At(1)), false) {
+            Ok(found): {
+                expect(complete)
+                expect(texts.FormatUnsigned(found.Status, 10) == fields.At(3))
+                expect(found.Body == textOf(fields.At(4)))
+            }
+            Err(reason): {
+                expect(!complete)
+                expect(reason == Incomplete())
+            }
+        }
+    }
+    const closed = texts.Fields(vectors("closed").At(0))
+    const read = ReadResponse(textOf(closed.At(1)), true) else reason {
+        panic(reason)
+    }
+    expect(read.Status == 200)
+    expect(read.Body == textOf(closed.At(3)))
+}
+
+test "a search answer gives the description address" {
+    const list = vectors("search")
+    var index = 0
+    while index < list.Len() {
+        const fields = texts.Fields(list.At(index))
+        index += 1
+        const wanted = textOf(fields.At(2))
+        match ReadSearchReply(textOf(fields.At(1))) {
+            Ok(found): {
+                expect(found.Location == wanted)
+                expect(found.Target == RendererType())
+            }
+            Err(reason): expect(wanted == "")
+        }
+    }
+}
+
+test "relative addresses resolve as net/url resolves them" {
+    const list = vectors("resolve")
+    var index = 0
+    while index < list.Len() {
+        const fields = texts.Fields(list.At(index))
+        index += 1
+        const got = Resolve(textOf(fields.At(1)), textOf(fields.At(2)))
+        if got != textOf(fields.At(3)) {
+            panic("resolved " + got)
+        }
+    }
+}
+
+test "addresses keep their parts" {
+    const plain = ReadAddress("http://10.0.0.5/setup") else reason {
+        panic(reason)
+    }
+    expect(plain.Host == "10.0.0.5" && plain.Port == 80)
+    expect(plain.Path == "/setup" && plain.Endpoint() == "10.0.0.5:80")
+    const bare = ReadAddress("HTTP://host:8080") else reason {
+        panic(reason)
+    }
+    expect(bare.Path == "/" && bare.Port == 8080)
+    match ReadAddress("https://host/") {
+        Ok(found): panic("read https")
+        Err(reason): {}
+    }
+    match ReadAddress("http://host:99999/") {
+        Ok(found): panic("read a bad port")
+        Err(reason): {}
+    }
+}
+
+test "a refusal gives the UPnP error" {
+    const body = "<s:Envelope><s:Body><s:Fault><detail><UPnPError>" +
+        "<errorCode>714</errorCode><errorDescription>Illegal MIME-type" +
+        "</errorDescription></UPnPError></detail></s:Fault></s:Body>" +
+        "</s:Envelope>"
+    match ReadActionReply(Response { Status = 500 Body = body }) {
+        Ok: panic("accepted")
+        Err(reason): expect(
+            reason == "the renderer refused with error 714: Illegal MIME-type"
+        )
+    }
+    match ReadActionReply(Response { Status = 200 Body = "" }) {
+        Ok: {}
+        Err(reason): panic(reason)
+    }
+}
+
+test "requests are ones net/http and encoding/xml read" {
+    const uri = "http://192.168.1.2:47200/screen.ts?a=1&b=<2>"
+    const title = "Mirko's \"Laptop\" & co"
+    const description = ReadAddress(
+        "http://192.168.1.20:49152/description.xml"
+    ) else reason {
+        panic(reason)
+    }
+    var lines = "request search " +
+        texts.Hex(bytes.FromText(SearchRequest(RendererType(), 2))) + "\n"
+    const asked = GetRequest(description)
+    lines += "request get " + texts.Hex(bytes.FromText(asked)) + "\n"
+    lines += "request SetAVTransportURI " +
+        texts.Hex(bytes.FromText(SetUriRequest(control(), uri, title))) + "\n"
+    lines += "request Play " +
+        texts.Hex(bytes.FromText(PlayRequest(control()))) + "\n"
+    lines += "request Stop " +
+        texts.Hex(bytes.FromText(StopRequest(control()))) + "\n"
+    expect(text.StartsWith(StreamResponse(), "HTTP/1.1 200 OK\r\n"))
+    const target = env.Get("UPNP_REPORT") else {
+        return
+    }
+    match target {
+        Some(path): {
+            // A missing report fails the check that reads it.
+            discard fs.WriteTextAtomic(path, lines, 4194304)
+        }
+        None: {}
+    }
+}

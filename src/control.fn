@@ -1,0 +1,71 @@
+package upnp
+
+import std.format
+import std.text
+
+fn transportService() String {
+    "urn:schemas-upnp-org:service:AVTransport:1"
+}
+
+fn soapCall(control Address, name String, arguments String) String {
+    const body = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n" +
+        "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"" +
+        " s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">" +
+        "<s:Body><u:" + name + " xmlns:u=\"" + transportService() + "\">" +
+        "<InstanceID>0</InstanceID>" + arguments + "</u:" + name +
+        "></s:Body></s:Envelope>"
+    "POST " + control.Path + " HTTP/1.1\r\nHost: " + control.Endpoint() +
+        "\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nContent-Length: " +
+        format.U64(text.ByteLen(body)) + "\r\nSOAPACTION: \"" +
+        transportService() + "#" + name + "\"\r\nUser-Agent: " + agent() +
+        "\r\nConnection: close\r\n\r\n" + body
+}
+
+// Writes the DIDL-Lite description of a live video stream at `uri`.
+fn VideoMetadata(uri String, title String) String {
+    "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\"" +
+        " xmlns:dc=\"http://purl.org/dc/elements/1.1/\"" +
+        " xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\">" +
+        "<item id=\"0\" parentID=\"-1\" restricted=\"1\"><dc:title>" +
+        escaped(title) + "</dc:title><upnp:class>object.item.videoItem" +
+        "</upnp:class><res protocolInfo=\"http-get:*:video/mp2t:" +
+        features() + "\">" + escaped(uri) + "</res></item></DIDL-Lite>"
+}
+
+// Writes a SetAVTransportURI request that points the renderer at a live
+// MPEG transport stream.
+fn SetUriRequest(control Address, uri String, title String) String {
+    soapCall(
+        control,
+        "SetAVTransportURI",
+        "<CurrentURI>" + escaped(uri) + "</CurrentURI><CurrentURIMetaData>" +
+        escaped(VideoMetadata(uri, title)) + "</CurrentURIMetaData>"
+    )
+}
+
+// Writes a Play request at normal speed.
+fn PlayRequest(control Address) String {
+    soapCall(control, "Play", "<Speed>1</Speed>")
+}
+
+// Writes a Stop request.
+fn StopRequest(control Address) String {
+    soapCall(control, "Stop", "")
+}
+
+// Reads the answer to an action: nothing on success, otherwise the UPnP
+// error the renderer gave.
+fn ReadActionReply(response Response) Result<void, String> {
+    if response.Status == 200 return .Ok
+    const code = between(response.Body, "<errorCode>", "</errorCode>")
+    const words = between(
+        response.Body,
+        "<errorDescription>",
+        "</errorDescription>"
+    )
+    if code == "" {
+        return .Err("the renderer answered " + format.U64(response.Status))
+    }
+    if words == "" return .Err("the renderer refused with error " + code)
+    .Err("the renderer refused with error " + code + ": " + words)
+}

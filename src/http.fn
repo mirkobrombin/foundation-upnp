@@ -1,0 +1,96 @@
+package upnp
+
+import std.parse
+import std.text
+import texts
+
+// What `ReadResponse` gives while bytes are still missing.
+fn Incomplete() String {
+    "incomplete"
+}
+
+// Writes a request for a device description.
+fn GetRequest(address Address) String {
+    "GET " + address.Path + " HTTP/1.1\r\nHost: " + address.Endpoint() +
+        "\r\nUser-Agent: " + agent() + "\r\nConnection: close\r\n\r\n"
+}
+
+fn agent() String {
+    "Linux UPnP/1.0 Foundation/1"
+}
+
+// Holds an HTTP response.
+struct Response {
+    // Holds the status code.
+    Status u64
+    // Holds the body, put back together when it came in chunks.
+    Body String
+}
+
+// Reads one whole HTTP response. `closed` tells that the connection
+// ended, which ends a body that gives no length. Fails with
+// `Incomplete` while more bytes are needed.
+fn ReadResponse(data String, closed bool) Result<Response, String> {
+    const split = texts.Cut(data, "\r\n\r\n")
+    if !split.Found return .Err(missing(closed))
+    const code = statusOf(split.Before) else reason {
+        return .Err(reason)
+    }
+    const body = bodyOf(split.Before, split.After, closed) else reason {
+        return .Err(reason)
+    }
+    .Ok(Response { Status = code Body = body })
+}
+
+fn missing(closed bool) String {
+    if closed return "the response ended early"
+    Incomplete()
+}
+
+fn bodyOf(head String, rest String, closed bool) Result<String, String> {
+    const length = header(head, "content-length")
+    if length != "" {
+        const size = parse.U64(length) else {
+            return .Err("the response gives a bad length")
+        }
+        if text.ByteLen(rest) < size return .Err(missing(closed))
+        return .Ok(texts.Slice(rest, 0, size))
+    }
+    const coding = texts.Lower(header(head, "transfer-encoding"))
+    if text.Contains(coding, "chunked") return dechunked(rest, closed)
+    if !closed return .Err(Incomplete())
+    .Ok(text.Copy(rest))
+}
+
+fn dechunked(data String, closed bool) Result<String, String> {
+    var out = ""
+    var rest = text.Copy(data)
+    while true {
+        const line = texts.Cut(rest, "\r\n")
+        if !line.Found return .Err(missing(closed))
+        const sized = texts.Cut(line.Before, ";")
+        const size = texts.ParseUnsigned(texts.Trim(sized.Before), 16, 32)
+        const count = size else {
+            return .Err("the response has a bad chunk")
+        }
+        if count == 0 return .Ok(out)
+        if text.ByteLen(line.After) < count + 2 return .Err(missing(closed))
+        out += texts.Slice(line.After, 0, count)
+        rest = texts.Slice(line.After, count + 2, text.ByteLen(line.After))
+    }
+    .Ok(out)
+}
+
+// Writes the head of the answer to a renderer that asks for a live
+// MPEG transport stream; the packets follow until the connection ends.
+fn StreamResponse() String {
+    "HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\n" +
+        "transferMode.dlna.org: Streaming\r\n" +
+        "contentFeatures.dlna.org: " + features() + "\r\n" +
+        "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+}
+
+fn features() String {
+    "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=" +
+        "01700000000000000000000000000000"
+}

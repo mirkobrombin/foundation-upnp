@@ -1,0 +1,92 @@
+package upnp
+
+import std.format
+import std.parse
+import std.text
+import texts
+
+// Holds the parts of an http address.
+struct Address {
+    // Holds the host: a name, an IPv4 address or an IPv6 address
+    // without brackets.
+    Host String
+    // Holds the port, 80 when the address names none.
+    Port u64
+    // Holds the path and query, at least `/`.
+    Path String
+
+    // Gives `host:port`, with brackets around an IPv6 host, the form a
+    // connection and a Host header take.
+    fn Endpoint(self) String {
+        if text.Contains(self.Host, ":") {
+            return "[" + self.Host + "]:" + format.U64(self.Port)
+        }
+        self.Host + ":" + format.U64(self.Port)
+    }
+
+    // Gives `http://host:port`.
+    fn Origin(self) String {
+        "http://" + self.Endpoint()
+    }
+}
+
+// Reads an absolute http address.
+fn ReadAddress(url String) Result<Address, String> {
+    if !text.StartsWith(texts.Lower(url), "http://") {
+        return .Err("not an http address: " + url)
+    }
+    const rest = texts.Slice(url, 7, text.ByteLen(url))
+    const parts = texts.Cut(rest, "/")
+    const path = "/" + parts.After
+    const authority = text.Copy(parts.Before)
+    if text.StartsWith(authority, "[") {
+        const closed = texts.Cut(authority, "]")
+        if !closed.Found return .Err("not an http address: " + url)
+        const host = texts.Slice(closed.Before, 1, text.ByteLen(closed.Before))
+        return withPort(host, closed.After, path, url)
+    }
+    const named = texts.Cut(authority, ":")
+    if named.Found return withPort(named.Before, ":" + named.After, path, url)
+    withPort(named.Before, "", path, url)
+}
+
+fn withPort(
+    host String,
+    rest String,
+    path String,
+    url String
+) Result<Address, String> {
+    if host == "" return .Err("not an http address: " + url)
+    if rest == "" {
+        return .Ok(Address {
+            Host = text.Copy(host)
+            Port = 80
+            Path = text.Copy(path)
+        })
+    }
+    if !text.StartsWith(rest, ":") return .Err("not an http address: " + url)
+    const number = texts.Slice(rest, 1, text.ByteLen(rest))
+    const port = parse.U64(number) else {
+        return .Err("not an http address: " + url)
+    }
+    if port == 0 || port > 65535 return .Err("not an http address: " + url)
+    .Ok(Address { Host = text.Copy(host) Port = port Path = text.Copy(path) })
+}
+
+// Resolves an address a description gives against the address it came
+// from, as RFC 3986 does; the scheme and authority stay as written.
+fn Resolve(base String, reference String) String {
+    if text.StartsWith(texts.Lower(reference), "http://") {
+        return text.Copy(reference)
+    }
+    if !text.StartsWith(texts.Lower(base), "http://") {
+        return text.Copy(reference)
+    }
+    const rest = texts.Slice(base, 7, text.ByteLen(base))
+    const parts = texts.Cut(rest, "/")
+    const origin = "http://" + texts.Cut(parts.Before, "?").Before
+    if text.StartsWith(reference, "/") return origin + reference
+    if !parts.Found return origin + "/" + reference
+    const path = "/" + texts.Cut(parts.After, "?").Before
+    origin + texts.Slice(path, 0, lastSlash(path) + 1) + reference
+}
